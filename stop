@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Stop script for the background main.py started by ./start
+# Usage: ./stop
+
+set -e
+cd "$(dirname "$0")"
+
+PIDFILE="run.pid"
+if [ -f "$PIDFILE" ]; then
+    PID=$(cat "$PIDFILE" 2>/dev/null || true)
+    if [ -n "$PID" ]; then
+        if ps -p "$PID" > /dev/null 2>&1; then
+            echo "Stopping main.py (pid=$PID)"
+            kill "$PID" || true
+            sleep 0.3
+            if ps -p "$PID" > /dev/null 2>&1; then
+                echo "PID $PID did not exit, sending SIGKILL"
+                kill -9 "$PID" || true
+            fi
+        else
+            echo "PID $PID not running"
+        fi
+    fi
+    rm -f "$PIDFILE"
+    exit 0
+fi
+
+# Fallback: try to find processes running main.py from this repo path
+REPO_MAIN="$(pwd)/main.py"
+PIDS=$(pgrep -f "$REPO_MAIN" || true)
+if [ -n "$PIDS" ]; then
+    echo "Stopping processes: $PIDS"
+    for p in $PIDS; do
+        kill "$p" || true
+    done
+    sleep 0.3
+    for p in $PIDS; do
+        if ps -p "$p" > /dev/null 2>&1; then
+            echo "PID $p did not exit, killing"
+            kill -9 "$p" || true
+        fi
+    done
+    exit 0
+fi
+
+echo "No pidfile and no running main.py found for this repo."
+exit 1

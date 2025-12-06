@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Manager script: start | stop | status | restart
+cd "$(dirname "$0")"
+
+usage(){
+    cat <<EOF
+Usage: $0 {start|stop|status|restart} [--] [args...]
+
+Commands:
+    start    Start main.py in background (forwards any args to main.py)
+    stop     Stop the running main.py started by this script
+    status   Show whether main.py is running and show pid/log
+    restart  Stop then start
+EOF
+}
+
+CMD="$1"
+shift || true
+if [ -z "$CMD" ]; then
+    CMD=start
+fi
+
+# Helper: determine python (prefer .venv)
+choose_python(){
+    if [ -f ".venv/bin/activate" ]; then
+        # shellcheck disable=SC1091
+        source .venv/bin/activate
+        if [ -n "$VIRTUAL_ENV" ]; then
+            echo "$VIRTUAL_ENV/bin/python"
+            return
+        fi
+    fi
+    which python3 >/dev/null 2>&1 && echo "$(which python3)" || echo "$(which python)"
+}
+
+PIDFILE="run.pid"
+LOGDIR="logs"
+mkdir -p "$LOGDIR"
+
+start(){
+    PY=$(choose_python)
+    TIMESTAMP=$(date +%Y%m%d-%H%M%S)
+    LOGFILE="$LOGDIR/main-$TIMESTAMP.log"
+    "$PY" "$(pwd)/main.py" "$@" >"$LOGFILE" 2>&1 &
+    PID=$!
+    echo "$PID" > "$PIDFILE"
+    disown "$PID" 2>/dev/null || true
+    echo "Started main.py (pid=$PID), logs: $LOGFILE"
+}
+
+stop(){
+    if [ -f "$PIDFILE" ]; then
+        PID=$(cat "$PIDFILE" 2>/dev/null || true)
+        if [ -n "$PID" ]; then
+            if ps -p "$PID" > /dev/null 2>&1; then
+                echo "Stopping main.py (pid=$PID)"
+                kill "$PID" || true
+                sleep 0.3
+                if ps -p "$PID" > /dev/null 2>&1; then
+                    echo "PID $PID did not exit, sending SIGKILL"
+                    kill -9 "$PID" || true
+                fi
+            else
+                echo "PID $PID not running"
+            fi
+        fi
+        rm -f "$PIDFILE"
+        return 0
+    fi
+
+    # fallback: try to find processes running this repo's main.py
+    REPO_MAIN="$(pwd)/main.py"
+    PIDS=$(pgrep -f "$REPO_MAIN" || true)
+    if [ -n "$PIDS" ]; then
+        echo "Stopping processes: $PIDS"
+        for p in $PIDS; do
+            kill "$p" || true
+        done
+        sleep 0.3
+        for p in $PIDS; do
+            if ps -p "$p" > /dev/null 2>&1; then
+                echo "PID $p did not exit, killing"
+                kill -9 "$p" || true
+            fi
+        done
+        return 0
+    fi
+    echo "No running main.py found"
+    return 1
+}
+
+status(){
+    if [ -f "$PIDFILE" ]; then
+        PID=$(cat "$PIDFILE" 2>/dev/null || true)
+        if [ -n "$PID" ] && ps -p "$PID" > /dev/null 2>&1; then
+            echo "main.py running (pid=$PID)"
+            ls -1 "$LOGDIR" | tail -n 5 || true
+            return 0
+        else
+            echo "pidfile present but process not running"
+            return 1
+        fi
+    fi
+    PIDS=$(pgrep -f "$(pwd)/main.py" || true)
+    if [ -n "$PIDS" ]; then
+        echo "main.py running (pids: $PIDS)"
+        return 0
+    fi
+    echo "main.py not running"
+    return 1
+}
+
+case "$CMD" in
+    start)
+        start "$@"
+        ;;
+    stop)
+        stop
+        ;;
+    restart)
+        stop || true
+        start "$@"
+        ;;
+    status)
+        status
+        ;;
+    -h|--help|help)
+        usage
+        ;;
+    *)
+        echo "Unknown command: $CMD"
+        usage
+        exit 2
+        ;;
+esac
+
+exit 0
